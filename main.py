@@ -558,6 +558,66 @@ def get_asset_image(
     # Stream binary data directly back out as a standard displayable JPEG/PNG
     return StreamingResponse(io.BytesIO(asset.file_data), media_type="image/jpeg")
 
+WATERMARK_TEXT = "FORENSCREEN \u00b7 REGISTERED ORIGINAL"
+
+
+def _watermarked_original(image_bytes: bytes, max_edge: int = 1600) -> bytes:
+    """A registered original for display in checks: downscaled, with a tiled
+    diagonal watermark, so it can be seen by anyone but not reused as the
+    original. The stored file is never modified."""
+    from PIL import ImageDraw, ImageFont
+
+    image = Image.open(io.BytesIO(image_bytes))
+    image.thumbnail((max_edge, max_edge))
+    base = image.convert("RGBA")
+    width, height = base.size
+
+    font_size = max(14, min(width, height) // 14)
+    try:
+        font = ImageFont.load_default(size=font_size)
+    except TypeError:  # Pillow < 10.1 has no sized default font
+        font = ImageFont.load_default()
+
+    # Lay the text out in rows on a canvas big enough to survive rotation,
+    # rotate it, and crop back to the image.
+    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    left, top, right, bottom = probe.textbbox((0, 0), WATERMARK_TEXT, font=font)
+    text_w, text_h = right - left, bottom - top
+    side = int((width**2 + height**2) ** 0.5) + 2 * text_w
+    canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    step_x, step_y = text_w + font_size * 2, text_h * 4
+    for row, y in enumerate(range(0, side, step_y)):
+        for x in range(-(row % 2) * (step_x // 2), side, step_x):
+            draw.text((x + 2, y + 2), WATERMARK_TEXT, font=font, fill=(0, 0, 0, 70))
+            draw.text((x, y), WATERMARK_TEXT, font=font, fill=(255, 255, 255, 130))
+    canvas = canvas.rotate(30, resample=Image.BICUBIC)
+    crop_x, crop_y = (side - width) // 2, (side - height) // 2
+    layer = canvas.crop((crop_x, crop_y, crop_x + width, crop_y + height))
+
+    out = io.BytesIO()
+    Image.alpha_composite(base, layer).convert("RGB").save(out, format="JPEG", quality=85)
+    return out.getvalue()
+
+
+@app.get("/original-preview/{asset_id}")
+def get_original_preview(asset_id: str, db: Session = Depends(get_db)):
+    """A registered original for checks: open to everyone, always watermarked.
+
+    Anyone who checks a copy may see which original it matched, but only as a
+    marked, downscaled preview. The owner's unmarked file stays at /view-asset.
+    """
+    _parse_uuid(asset_id, "asset id")
+    asset = db.query(OriginalAsset).filter(OriginalAsset.id == asset_id).first()
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+    try:
+        data = _watermarked_original(asset.file_data)
+    except (UnidentifiedImageError, OSError):
+        raise HTTPException(status_code=422, detail="This original cannot be previewed.")
+    return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
+
+
 # pHash is a pre-filter, not a verdict. It is kept deliberately loose because
 # its only job is to pick which registered originals are worth a full ORB
 # comparison - a 25% crop alone moves pHash by ~24 bits, and rejecting a
@@ -1993,8 +2053,8 @@ def _resolve_share(db: Session, token: str):
 
 
 def _original_visible(row) -> bool:
-    """A link shows the original only if the sharer owns it too."""
-    return row.asset_id is not None and row.asset_owner == row.owner
+    """A link shows the matched original (watermarked) whenever there is one."""
+    return row.asset_id is not None
 
 
 @app.get("/shared/{token}")
@@ -2054,7 +2114,11 @@ def shared_original_image(token: str, db: Session = Depends(get_db)):
     if not _original_visible(row):
         raise HTTPException(status_code=404, detail="The original is not part of this link.")
     asset = db.get(OriginalAsset, row.asset_id)
-    return StreamingResponse(io.BytesIO(asset.file_data), media_type="image/jpeg")
+    try:
+        data = _watermarked_original(asset.file_data)
+    except (UnidentifiedImageError, OSError):
+        raise HTTPException(status_code=422, detail="This original cannot be previewed.")
+    return Response(content=data, media_type="image/jpeg")
 
 
 @app.get("/shared/{token}/altered-regions")
