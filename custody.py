@@ -54,6 +54,8 @@ SHARE_LINK_CREATED = "SHARE_LINK_CREATED"
 SHARE_LINK_REVOKED = "SHARE_LINK_REVOKED"
 ORIGINAL_VISIBILITY_CHANGED = "ORIGINAL_VISIBILITY_CHANGED"
 REPORT_EXPORTED = "REPORT_EXPORTED"
+# The owner deleted the original. The log stays; only the image and record go.
+ORIGINAL_DELETED = "ORIGINAL_DELETED"
 NOTE_ADDED = "NOTE_ADDED"
 # Written to an original's log when another account registers a similar picture.
 SIMILAR_REGISTERED = "SIMILAR_REGISTERED"
@@ -86,6 +88,7 @@ EVENT_LABELS = {
     SHARE_LINK_REVOKED: "Share link revoked",
     ORIGINAL_VISIBILITY_CHANGED: "Public visibility changed",
     REPORT_EXPORTED: "Report exported",
+    ORIGINAL_DELETED: "Original deleted by its owner",
     NOTE_ADDED: "Note added",
     SIMILAR_REGISTERED: "Similar image registered by another account",
     SHOWN_IN_SIMILARITY_WARNING: "Preview shown to another account registering a similar image",

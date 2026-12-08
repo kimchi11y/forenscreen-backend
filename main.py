@@ -2283,6 +2283,42 @@ def update_asset(
     return {"id": asset_id, "public_original": asset.public_original}
 
 
+@app.delete("/assets/{asset_id}")
+def delete_asset(
+    asset_id: str,
+    user: dict = Depends(auth.require_user),
+    db: Session = Depends(get_db),
+):
+    """Delete the caller's original: its image and record, so nothing matches it any more.
+
+    Checks that matched it keep their verdict but lose the link to it, and
+    originals registered as "similar to" it lose that flag. Its custody log is
+    kept (append-only) and gains a deletion entry. The SHA-256 anchored
+    on-chain stays: the chain cannot be edited, and the hash cannot be turned
+    back into the image.
+    """
+    row = _require_asset_owner(db, asset_id, user)
+    key = {"id": asset_id}
+    # Detach first: both columns are foreign keys to the row being deleted.
+    db.execute(text("UPDATE evidence_checks SET asset_id = NULL WHERE asset_id = :id"), key)
+    db.execute(text("UPDATE original_assets SET similar_to = NULL WHERE similar_to = :id"), key)
+    custody.append_entry(
+        db,
+        subject_type=custody.SUBJECT_ASSET,
+        subject_id=uuid.UUID(asset_id),
+        event_type=custody.ORIGINAL_DELETED,
+        actor=auth.actor_from(user),
+        payload={"sha256": row.sha256_hash},
+    )
+    db.execute(text("DELETE FROM original_assets WHERE id = :id"), key)
+    db.commit()
+
+    # Difference-map caches beside the evidence files; the originals themselves live in the database.
+    for cached in UPLOAD_DIR.glob(f"*__{asset_id}__*"):
+        cached.unlink(missing_ok=True)
+    return {"id": asset_id, "deleted": True}
+
+
 ACTIVITY_EVENTS = {
     custody.SIMILAR_REGISTERED: "Another account registered a similar image",
     custody.SHOWN_IN_SIMILARITY_WARNING: "A preview was shown to someone registering a similar image",
