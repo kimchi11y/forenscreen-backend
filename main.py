@@ -1,6 +1,6 @@
 from fastapi import FastAPI, File, UploadFile, Form
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 import hashlib
 from datetime import datetime, timedelta, timezone
 import uuid
@@ -19,14 +19,10 @@ from sqlalchemy import text
 
 app = FastAPI()
 
-# Evidence copies saved during a check. Anchored to this file rather than the
-# working directory, so starting the server from the repo root and from
-# backend/ no longer writes to two different folders.
-#
-# Deliberately NOT mounted as static files: every image is served through
-# /evidence/{id}/image, which checks it against its stored SHA-256 first.
-UPLOAD_DIR = Path(__file__).resolve().parent / "uploads"
-UPLOAD_DIR.mkdir(exist_ok=True)
+# Evidence copies saved during a check live in storage.py (R2 or a local
+# folder). Deliberately NOT mounted as static files: every image is served
+# through /evidence/{id}/image, which checks it against its stored SHA-256 first.
+import storage
 
 # Pillow format name -> extension for the stored copy. Anything Pillow decodes
 # but is not listed here is still stored, under a neutral ".img".
@@ -316,6 +312,8 @@ app.add_middleware(
         "http://localhost:5173", "http://localhost:5174", "http://localhost:3000",
         # The frontend dev server runs over HTTPS (needed for the auth cookie).
         "https://localhost:5173", "https://localhost:5174",
+        # Deployed frontend, comma-separated.
+        *filter(None, os.getenv("FRONTEND_ORIGINS", "").split(",")),
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -1016,12 +1014,11 @@ async def upload_evidence(
         # A storage failure must not invalidate a verdict the user has already
         # been given, so it is reported in the response rather than raised.
         #
-        # The evidence copy is written to disk inside the same try as the
-        # commit, and removed again if the commit fails, so the uploads folder
+        # The evidence copy is stored inside the same try as the
+        # commit, and removed again if the commit fails, so storage
         # never holds a file the database does not know about.
         file_result["persisted"] = False
         if computed_phash is not None:
-            file_path = UPLOAD_DIR / saved_filename
             matched_asset_id = None
             if isinstance(matched_asset_info, dict) and "candidates" not in matched_asset_info:
                 matched_asset_id = matched_asset_info.get("original_asset_id")
@@ -1057,13 +1054,13 @@ async def upload_evidence(
                         "saved_filename": saved_filename,
                     },
                 )
-                file_path.write_bytes(file_content)
+                storage.put(saved_filename, file_content)
                 db.commit()
                 file_result["persisted"] = True
                 file_result["saved_filename"] = saved_filename
             except Exception as persist_err:
                 db.rollback()
-                file_path.unlink(missing_ok=True)
+                storage.delete(saved_filename)
                 print(f"Could not persist check {file_id}: {persist_err}")
 
         results.append(file_result)
@@ -1273,11 +1270,10 @@ def _load_verified_evidence(
     if row is None:
         raise HTTPException(status_code=404, detail="Evidence not found.")
 
-    path = UPLOAD_DIR / row.saved_filename
-    if not path.is_file():
+    data = storage.get(row.saved_filename)
+    if data is None:
         raise HTTPException(status_code=404, detail="Evidence file not found.")
 
-    data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != row.sha256_hash:
         raise HTTPException(
             status_code=409,
@@ -1310,7 +1306,7 @@ def _build_difference_artifacts(
     file_id: str, original_asset_id: str, db: Session, user: dict | None,
     check_access: bool = True,
 ):
-    """Return (payload, overlay_path|None) for one evidence/original pair."""
+    """Return (payload, overlay_png_bytes|None) for one evidence/original pair."""
     try:
         uuid.UUID(original_asset_id)
     except (ValueError, AttributeError, TypeError):
@@ -1320,12 +1316,13 @@ def _build_difference_artifacts(
     # evidence, so it must not be shown once the evidence itself fails.
     evidence_bytes, _ = _load_verified_evidence(file_id, db, user, check_access)
 
-    regions_path = UPLOAD_DIR / f"{file_id}__{original_asset_id}__regions.json"
-    overlay_path = UPLOAD_DIR / f"{file_id}__{original_asset_id}__overlay.png"
+    # Grouped by asset so deleting an original can clear its caches by prefix.
+    regions_key = f"diff/{original_asset_id}/{file_id}__regions.json"
+    overlay_key = f"diff/{original_asset_id}/{file_id}__overlay.png"
 
-    if regions_path.exists():
-        overlay = overlay_path if overlay_path.exists() else None
-        return json.loads(regions_path.read_text()), overlay
+    cached = storage.get(regions_key)
+    if cached is not None:
+        return json.loads(cached), storage.get(overlay_key)
 
     original = db.execute(
         text("SELECT file_data FROM original_assets WHERE id = :id"),
@@ -1352,7 +1349,7 @@ def _build_difference_artifacts(
             "height": height,
             "regions": [],
         }
-        regions_path.write_text(json.dumps(payload, indent=2))
+        storage.put(regions_key, json.dumps(payload, indent=2).encode())
         return payload, None
 
     _, mask, boxes = matching.difference_map(
@@ -1377,13 +1374,13 @@ def _build_difference_artifacts(
             for x, y, w, h in boxes
         ],
     }
-    regions_path.write_text(json.dumps(payload, indent=2))
+    storage.put(regions_key, json.dumps(payload, indent=2).encode())
 
     overlay_png = matching.render_overlay_png(evidence_bgr, mask)
     if overlay_png is not None:
-        overlay_path.write_bytes(overlay_png)
+        storage.put(overlay_key, overlay_png)
 
-    return payload, (overlay_path if overlay_path.exists() else None)
+    return payload, overlay_png
 
 
 @app.get("/evidence/{file_id}/altered-regions")
@@ -1411,8 +1408,8 @@ def get_difference_overlay(
     db: Session = Depends(get_db),
 ):
     """The evidence image with the differing pixels tinted red, as a PNG."""
-    _, overlay_path = _build_difference_artifacts(file_id, original_asset_id, db, user)
-    if overlay_path is None:
+    _, overlay = _build_difference_artifacts(file_id, original_asset_id, db, user)
+    if overlay is None:
         raise HTTPException(
             status_code=404,
             detail=(
@@ -1420,7 +1417,7 @@ def get_difference_overlay(
                 "match the original."
             ),
         )
-    return FileResponse(overlay_path, media_type="image/png")
+    return Response(overlay, media_type="image/png")
 
 
 # ---------------------------------------------------------------------------
@@ -1838,8 +1835,7 @@ def export_check_report_pdf(
     overlay_image = None
     if evidence_image and matched and check["verdict"] in ("TAMPERED_MANIPULATED", "EARLIER_ORIGINAL_EXISTS"):
         try:
-            _, overlay_path = _build_difference_artifacts(check_id, matched["id"], db, user)
-            overlay_image = overlay_path.read_bytes() if overlay_path else None
+            _, overlay_image = _build_difference_artifacts(check_id, matched["id"], db, user)
         except HTTPException:
             overlay_image = None
 
@@ -2137,12 +2133,12 @@ def shared_difference_overlay(token: str, db: Session = Depends(get_db)):
     _, row = _resolve_share(db, token)
     if row.asset_id is None:
         raise HTTPException(status_code=404, detail="This check has no matched original.")
-    _, overlay_path = _build_difference_artifacts(
+    _, overlay = _build_difference_artifacts(
         str(row.id), str(row.asset_id), db, None, check_access=False
     )
-    if overlay_path is None:
+    if overlay is None:
         raise HTTPException(status_code=404, detail="No difference overlay for this check.")
-    return FileResponse(overlay_path, media_type="image/png")
+    return Response(overlay, media_type="image/png")
 
 
 # ---------------------------------------------------------------------------
@@ -2314,8 +2310,7 @@ def delete_asset(
     db.commit()
 
     # Difference-map caches beside the evidence files; the originals themselves live in the database.
-    for cached in UPLOAD_DIR.glob(f"*__{asset_id}__*"):
-        cached.unlink(missing_ok=True)
+    storage.delete_prefix(f"diff/{asset_id}/")
     return {"id": asset_id, "deleted": True}
 
 
