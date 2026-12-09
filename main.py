@@ -1060,8 +1060,11 @@ async def upload_evidence(
                 file_result["saved_filename"] = saved_filename
             except Exception as persist_err:
                 db.rollback()
-                storage.delete(saved_filename)
                 print(f"Could not persist check {file_id}: {persist_err}")
+                try:
+                    storage.delete(saved_filename)
+                except Exception:
+                    pass  # storage is the thing that failed; the verdict must still be returned
 
         results.append(file_result)
 
