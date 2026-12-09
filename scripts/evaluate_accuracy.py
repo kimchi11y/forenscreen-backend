@@ -163,7 +163,10 @@ def load_app(upload_dir):
     if main.SessionLocal().execute(main.text("SELECT current_schema()")).scalar() != SCHEMA:
         sys.exit("Refusing to run: the app is not connected to the temporary schema.")
 
-    main.UPLOAD_DIR = Path(upload_dir)
+    import storage
+
+    os.environ.pop("R2_BUCKET", None)  # keep the run off real storage
+    storage.LOCAL_DIR = Path(upload_dir)
     main._anchor_asset = lambda *args, **kwargs: {"status": "skipped"}  # no Sepolia
     current = {"user": None}
     main.app.dependency_overrides[auth.optional_user] = lambda: current["user"]
