@@ -1575,6 +1575,7 @@ def list_checks(
         text("""
             SELECT c.id, c.verdict, c.match_method, c.orb_inliers, c.saved_filename,
                    c.created_at,
+                   CASE WHEN a.owner = :owner THEN a.id END AS asset_id,
                    CASE WHEN a.owner = :owner THEN a.file_name END AS asset_name
             FROM evidence_checks c
             LEFT JOIN original_assets a ON a.id = c.asset_id
@@ -1600,6 +1601,7 @@ def list_checks(
                 "orb_inliers": row.orb_inliers,
                 "saved_filename": row.saved_filename,
                 "matched_asset_name": row.asset_name,
+                "matched_asset_id": str(row.asset_id) if row.asset_id else None,
                 "created_at": row.created_at.isoformat() if row.created_at else None,
             }
             for row in rows
