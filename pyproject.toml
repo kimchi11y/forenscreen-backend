@@ -26,3 +26,7 @@ dependencies = [
 # an in-memory EVM. Not needed to run the app.
 [project.optional-dependencies]
 verify = ["eth-tester[py-evm]>=0.13"]
+test = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
