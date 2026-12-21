@@ -22,3 +22,9 @@ services:
         sync: false
       - key: R2_BUCKET
         sync: false
+      - key: SEPOLIA_RPC_URL
+        sync: false
+      - key: REGISTRY_CONTRACT_ADDRESS
+        sync: false
+      - key: ANCHOR_PRIVATE_KEY
+        sync: false
