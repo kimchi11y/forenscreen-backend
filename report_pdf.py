@@ -270,3 +270,76 @@ def render(report: dict, evidence_image: bytes | None, overlay_image: bytes | No
         title=f"ForenScreen report {check['id']}", author="ForenScreen",
     ).build(story)
     return buffer.getvalue()
+
+
+def _flat(section):
+    """A metadata section as (label, text) rows; only what was actually recorded."""
+    rows = []
+    for key, value in (section or {}).items():
+        if key == "source" or value in (None, "", [], {}):
+            continue
+        rows.append((key.replace("_", " ").capitalize(),
+                     ", ".join(f"{k} {v}" for k, v in value.items()) if isinstance(value, dict) else str(value)))
+    return rows
+
+
+def render_asset(asset: dict, anchor: dict | None, contract_address: str | None, custody: dict) -> bytes:
+    """A registration report for one original: only what was stored when it was registered."""
+    meta = asset.get("registration_metadata") or {}
+    story = [
+        Paragraph("ForenScreen registration report", H1),
+        _p(f"Generated {_when(asset['generated_at'])} · Original {asset['id']}", SMALL),
+        Spacer(1, 6 * mm),
+        Paragraph("The registered original", H2),
+        _fact_table([
+            ("File name", asset["file_name"]),
+            ("Registered at", _when(asset.get("created_at"))),
+            ("SHA-256 fingerprint", _p(asset["sha256"], MONO)),
+            ("Perceptual hash", _p(asset["phash"], MONO)),
+        ]),
+        Paragraph("Blockchain record", H2),
+    ]
+    if anchor and anchor.get("anchored"):
+        anchored_at = datetime.fromtimestamp(anchor["timestamp"], tz=timezone.utc)
+        story.append(_fact_table([
+            ("Status", "Anchored on the Ethereum Sepolia test network"),
+            ("Anchored at", anchored_at.strftime("%d %b %Y, %H:%M UTC")),
+            ("Contract", _p(contract_address, MONO)),
+            ("Public record", _p(anchor.get("explorer"), MONO)),
+        ]))
+    elif anchor and anchor.get("available"):
+        story.append(_p("This fingerprint is not anchored on the blockchain yet."))
+    else:
+        story.append(_p("The blockchain could not be reached when this report was made."))
+
+    for title, key in (("Recorded by the server", "server"), ("Read from the file", "file"),
+                       ("Reported by the browser", "device"), ("Location (shared by the owner)", "location")):
+        rows = _flat(meta.get(key))
+        if rows:
+            story += [Paragraph(title, H2), _fact_table(rows)]
+    if meta.get("signals"):
+        story += [Paragraph("Things to look at", H2), *[_p("• " + s["message"]) for s in meta["signals"]]]
+
+    chain, entries = custody["chain"], custody["entries"]
+    story += [Paragraph("Chain of custody", H2)]
+    rows = [[_p("#", CELL), _p("When", CELL), _p("What happened", CELL), _p("Entry hash", CELL)]]
+    for e in entries:
+        rows.append([_p(e.get("seq"), CELL), _p(_when(e.get("occurred_at")), CELL),
+                     _p(e.get("label"), CELL), _p((e.get("entry_hash") or "")[:16] + "…", MONO)])
+    log = Table(rows, colWidths=[10 * mm, 42 * mm, 70 * mm, None], repeatRows=1)
+    log.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f5f5f5")),
+                             ("LINEBELOW", (0, 0), (-1, -1), 0.25, colors.HexColor("#e5e5e5")),
+                             ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    intact = chain.get("intact")
+    story += [log, Spacer(1, 2 * mm), Paragraph(
+        f'<b>Chain check:</b> <font color="{"#15803d" if intact else "#b91c1c"}">'
+        f'{"intact, no entry has been changed" if intact else "BROKEN, an entry has been changed"}</font>', BODY),
+        Spacer(1, 3 * mm), _p(
+            "Limits: this proves which file was registered and when. It does not prove who created it, "
+            "and metadata inside image files can be edited by anyone.", SMALL)]
+
+    buffer = io.BytesIO()
+    SimpleDocTemplate(buffer, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm,
+                      topMargin=16 * mm, bottomMargin=16 * mm,
+                      title=f"ForenScreen registration report {asset['id']}", author="ForenScreen").build(story)
+    return buffer.getvalue()

@@ -1859,6 +1859,42 @@ def export_check_report_pdf(
     )
 
 
+@app.post("/assets/{asset_id}/report.pdf")
+def export_asset_report_pdf(
+    asset_id: str,
+    user: dict = Depends(auth.require_user),
+    db: Session = Depends(get_db),
+):
+    """A registration report for one original (no check needed), recorded in its custody log."""
+    _require_asset_owner(db, asset_id, user)
+    row = db.execute(
+        text("SELECT id, file_name, phash, sha256_hash, created_at, registration_metadata "
+             "FROM original_assets WHERE id = :id"),
+        {"id": asset_id},
+    ).fetchone()
+    entries = custody.list_entries(db, custody.SUBJECT_ASSET, asset_id)
+    asset = {
+        "id": str(row.id), "file_name": row.file_name, "phash": row.phash,
+        "sha256": row.sha256_hash, "registration_metadata": row.registration_metadata,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "generated_at": datetime.utcnow().isoformat() + "Z",
+    }
+    pdf = report_pdf.render_asset(
+        asset, blockchain.get_anchor(row.sha256_hash), os.getenv("REGISTRY_CONTRACT_ADDRESS"),
+        {"chain": custody.verify_chain(entries), "entries": entries},
+    )
+    custody.append_entry(
+        db, subject_type=custody.SUBJECT_ASSET, subject_id=uuid.UUID(asset_id),
+        event_type=custody.REPORT_EXPORTED, actor=auth.actor_from(user),
+        payload={"format": "pdf", "kind": "registration"},
+    )
+    db.commit()
+    return Response(
+        content=pdf, media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="forenscreen-registration-{asset_id[:8]}.pdf"'},
+    )
+
+
 @app.get("/checks/{check_id}")
 def get_check(
     check_id: str,
