@@ -198,7 +198,7 @@ def _describe_matches(db: Session, matched: dict | None, user: dict | None):
 
     rows = db.execute(
         text("""
-            SELECT id, owner, created_at, public_original FROM original_assets
+            SELECT id, owner, created_at, public_original, file_data FROM original_assets
             WHERE id = ANY(CAST(:ids AS uuid[]))
         """),
         {"ids": ids},
@@ -216,6 +216,13 @@ def _describe_matches(db: Session, matched: dict | None, user: dict | None):
         entry["registered_at"] = (
             row.created_at.isoformat() if row is not None and row.created_at else None
         )
+        # Size and format are shown to everyone; only the filename is private.
+        try:
+            with Image.open(io.BytesIO(row.file_data)) as img:
+                entry["original_width"], entry["original_height"] = img.size
+                entry["original_format"] = img.format
+        except (AttributeError, UnidentifiedImageError, OSError):
+            pass
         if not is_owner:
             entry.pop("original_filename", None)
     return matched
@@ -2353,6 +2360,36 @@ def delete_asset(
     # Difference-map caches beside the evidence files; the originals themselves live in the database.
     storage.delete_prefix(f"diff/{asset_id}/")
     return {"id": asset_id, "deleted": True}
+
+
+@app.delete("/account")
+def delete_account(user: dict = Depends(auth.require_user), db: Session = Depends(get_db)):
+    """Delete everything the caller owns, including their login.
+
+    Originals go through delete_asset, so custody logs and on-chain hashes are
+    kept exactly as for a single deletion.
+    """
+    owner = _owner(user)
+    ids = db.execute(text("SELECT id FROM original_assets WHERE owner = :o"), {"o": owner}).scalars().all()
+    for asset_id in ids:
+        delete_asset(str(asset_id), user, db)
+    checks = db.execute(
+        text("SELECT id, saved_filename FROM evidence_checks WHERE owner = :o"), {"o": owner}
+    ).fetchall()
+    # Shares point at checks, so they go first. Shares made on checks the caller owns only.
+    db.execute(text("DELETE FROM share_links WHERE owner = :o"), {"o": owner})
+    db.execute(text("DELETE FROM extension_tokens WHERE owner = :o"), {"o": owner})
+    db.execute(text("DELETE FROM evidence_checks WHERE owner = :o"), {"o": owner})
+    # Neon Auth has no delete-user endpoint; its tables live in this database and
+    # sessions/accounts cascade from the user row, so deleting it signs out everywhere.
+    db.execute(text('DELETE FROM neon_auth."user" WHERE id = CAST(:id AS uuid)'), {"id": user.get("sub") or user.get("id")})
+    db.commit()
+    for check in checks:
+        try:
+            storage.delete(check.saved_filename)
+        except Exception:
+            pass  # best effort: the database rows are already gone
+    return {"deleted": True, "originals": len(ids), "checks": len(checks)}
 
 
 ACTIVITY_EVENTS = {
