@@ -130,6 +130,9 @@ def test_register_then_verify_ladder(client):
     assert check(client, data)["verification_status"] == "VERIFIED_AUTHENTIC"
     # The same picture re-encoded is a re-saved copy, not a forgery.
     assert check(client, jpeg(original))["verification_status"] == "RESAVED_COPY"
+    # A crop with nothing changed inside it is called out as possibly cropped.
+    h, w = original.shape[:2]
+    assert check(client, jpeg(original[:, : int(w * 0.6)]))["verification_status"] == "CROPPED_COPY"
     # An edited copy is flagged.
     import cv2
 

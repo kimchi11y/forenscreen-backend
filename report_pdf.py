@@ -43,6 +43,12 @@ VERDICTS = {
         "found to differ.",
         "#1d4ed8",
     ),
+    "CROPPED_COPY": (
+        "Possibly cropped",
+        "The picture matches a registered original and nothing visible was found to differ, but "
+        "only part of the original is shown. It might be cropped, which can leave out context.",
+        "#b45309",
+    ),
     "TAMPERED_MANIPULATED": (
         "Modified copy detected",
         "The picture matches a registered original, but it has been changed: edited, cropped or "
