@@ -954,10 +954,12 @@ async def upload_evidence(
                     )
                     matched_asset_info["largest_change_px"] = assessment.get("largest_change_px")
                     matched_asset_info["coverage"] = assessment.get("coverage")
-                    verification_status = (
-                        "RESAVED_COPY" if matching.is_resaved_copy(assessment)
-                        else "TAMPERED_MANIPULATED"
-                    )
+                    if matching.is_resaved_copy(assessment):
+                        verification_status = "RESAVED_COPY"
+                    elif matching.is_cropped_copy(assessment):
+                        verification_status = "CROPPED_COPY"
+                    else:
+                        verification_status = "TAMPERED_MANIPULATED"
                 elif ranked and all(
                     r["reason"] in ORB_UNVERIFIABLE for r in ranked
                 ):

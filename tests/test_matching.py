@@ -41,6 +41,26 @@ def test_edited_copy_is_not_a_resaved_copy():
     assert not matching.is_resaved_copy(assessment)
 
 
+def test_unchanged_crop_is_a_cropped_copy_not_a_resaved_one():
+    original = textured(1)
+    crop = matching.decode_bgr(reencode(original[:, :240]))
+    assessment = matching.assess_changes(original, crop)
+    assert assessment["matched"]
+    assert matching.is_cropped_copy(assessment)
+    assert not matching.is_resaved_copy(assessment)
+
+
+def test_whole_and_edited_copies_are_not_cropped_copies():
+    original = textured(1)
+    whole = matching.assess_changes(original, matching.decode_bgr(reencode(original)))
+    assert not matching.is_cropped_copy(whole)
+    edited = original.copy()
+    cv2.rectangle(edited, (100, 100), (260, 260), (0, 255, 0), -1)
+    assert not matching.is_cropped_copy(
+        matching.assess_changes(original, matching.decode_bgr(reencode(edited)))
+    )
+
+
 def test_unrelated_images_do_not_match():
     assert not matching.assess_changes(textured(1), textured(2))["matched"]
 

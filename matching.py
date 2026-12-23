@@ -348,6 +348,15 @@ def assess_changes(original_bgr, evidence_bgr):
     }
 
 
+def is_cropped_copy(assessment):
+    """True when what is still visible is unchanged but part of the original is cut off."""
+    return bool(
+        assessment.get("matched")
+        and assessment["largest_change_px"] < RESAVED_MAX_CHANGE_PX
+        and assessment["coverage"] < RESAVED_MIN_COVERAGE
+    )
+
+
 def is_resaved_copy(assessment):
     """True when a matched copy shows the whole picture and nothing in it differs."""
     return bool(
