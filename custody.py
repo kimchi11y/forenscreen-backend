@@ -62,6 +62,9 @@ SIMILAR_REGISTERED = "SIMILAR_REGISTERED"
 # Written when a preview of an original is shown to another account, as part of
 # the warning that the picture they are registering is already registered.
 SHOWN_IN_SIMILARITY_WARNING = "SHOWN_IN_SIMILARITY_WARNING"
+# Written to an original's log when a copy is checked against it. Anonymous, like
+# the two above: the checker's identity stays on the check's own log.
+COPY_CHECKED = "COPY_CHECKED"
 
 ANCHOR_EVENTS = frozenset({ANCHOR_REQUESTED, ANCHOR_CONFIRMED, ANCHOR_FAILED})
 
@@ -92,6 +95,7 @@ EVENT_LABELS = {
     NOTE_ADDED: "Note added",
     SIMILAR_REGISTERED: "Similar image registered by another account",
     SHOWN_IN_SIMILARITY_WARNING: "Preview shown to another account registering a similar image",
+    COPY_CHECKED: "A copy of this original was checked",
 }
 
 
