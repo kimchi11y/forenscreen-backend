@@ -1061,6 +1061,15 @@ async def upload_evidence(
                         "saved_filename": saved_filename,
                     },
                 )
+                if matched_asset_id:
+                    custody.append_entry(
+                        db,
+                        subject_type=custody.SUBJECT_ASSET,
+                        subject_id=uuid.UUID(matched_asset_id),
+                        event_type=custody.COPY_CHECKED,
+                        actor=custody.SYSTEM_ACTOR,
+                        payload={"check_id": file_id, "verdict": verification_status},
+                    )
                 storage.put(saved_filename, file_content)
                 db.commit()
                 file_result["persisted"] = True
